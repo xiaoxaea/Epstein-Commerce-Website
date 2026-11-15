@@ -1,3 +1,4 @@
+
 <?php
 session_start();
 
@@ -16,6 +17,11 @@ if (isset($_SESSION['user_id'])) {
 }
 
 $error = '';
+$success = '';
+
+if (isset($_GET['registered']) && $_GET['registered'] === '1') {
+    $success = 'Your account has been created successfully. You can now log in.';
+}
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $email = trim($_POST['email'] ?? '');
@@ -24,10 +30,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if ($email === '' || $passwordInput === '') {
         $error = 'Please enter your email and password.';
     } else {
-        $sql = 'SELECT id, name, email, password, role
+        $sql = "SELECT id, name, email, password, role
                 FROM users
                 WHERE email = :email
-                LIMIT 1';
+                LIMIT 1";
 
         $stmt = $pdo->prepare($sql);
         $stmt->execute(['email' => $email]);
@@ -75,8 +81,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         rel="stylesheet">
 
     <link rel="stylesheet" href="styles.css">
-
-
 </head>
 
 <body>
@@ -87,34 +91,47 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             <h1>Welcome Back</h1>
 
             <p class="login-description">
-                Log in to your account to continue.
+                Log in to your buyer or seller account to continue.
             </p>
 
+            <?php if ($success !== ''): ?>
+                <p class="login-description">
+                    <?= htmlspecialchars($success, ENT_QUOTES, 'UTF-8') ?>
+                </p>
+            <?php endif; ?>
+
             <?php if ($error !== ''): ?>
-            <p class="login-error">
-                <?= htmlspecialchars(
-                        $error,
-                        ENT_QUOTES,
-                        'UTF-8'
-                    ) ?>
-            </p>
+                <p class="login-error">
+                    <?= htmlspecialchars($error, ENT_QUOTES, 'UTF-8') ?>
+                </p>
             <?php endif; ?>
 
             <form method="POST" action="login.php" class="login-form">
 
                 <label for="email">Email Address</label>
 
-                <input type="email" id="email" name="email" placeholder="Enter your email" autocomplete="email" required
+                <input
+                    type="email"
+                    id="email"
+                    name="email"
+                    placeholder="Enter your email"
+                    autocomplete="email"
+                    required
                     value="<?= htmlspecialchars(
-                                $_POST['email'] ?? '',
-                                ENT_QUOTES,
-                                'UTF-8'
-                            ) ?>">
+                        $_POST['email'] ?? '',
+                        ENT_QUOTES,
+                        'UTF-8'
+                    ) ?>">
 
                 <label for="password">Password</label>
 
-                <input type="password" id="password" name="password" placeholder="Enter your password"
-                    autocomplete="current-password" required>
+                <input
+                    type="password"
+                    id="password"
+                    name="password"
+                    placeholder="Enter your password"
+                    autocomplete="current-password"
+                    required>
 
                 <button type="submit" class="button">
                     Log In
@@ -123,8 +140,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             </form>
 
             <p class="signup-text">
-                Don't have an account?
+                Don't have a buyer account?
                 <a href="signup.php">Sign up here</a>
+            </p>
+
+            <p class="signup-text">
+                Want to sell on Megatronix?
+                <a href="seller-signup.php">Register as a seller</a>
             </p>
 
             <p class="back-home">
@@ -166,6 +188,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             <p>&copy; <?= date('Y') ?> Megatronix. All rights reserved.</p>
         </div>
     </footer>
+
 </body>
 
 </html>

@@ -1,3 +1,4 @@
+
 <?php
 session_start();
 
@@ -34,16 +35,77 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['cancel_order_id'])) {
     }
 
     if ($orderId && $orderId > 0) {
-        // Buyers can cancel only their own pending orders.
-        $cancelStmt = $pdo->prepare(
-            "UPDATE orders
-             SET status = 'Cancelled'
-             WHERE id = ?
-               AND user_id = ?
-               AND LOWER(status) = 'pending'"
-        );
+        try {
+            $pdo->beginTransaction();
 
-        $cancelStmt->execute([$orderId, $userId]);
+            // Lock the order and verify that it belongs to this buyer.
+            $orderCheckStmt = $pdo->prepare(
+                "SELECT id, status
+                 FROM orders
+                 WHERE id = ? AND user_id = ?
+                 FOR UPDATE"
+            );
+
+            $orderCheckStmt->execute([$orderId, $userId]);
+            $orderToCancel = $orderCheckStmt->fetch();
+
+            // Only pending orders can be cancelled.
+            if (
+                $orderToCancel &&
+                strtolower($orderToCancel['status']) === 'pending'
+            ) {
+                // Retrieve the products and quantities in this order.
+                $cancelItemsStmt = $pdo->prepare(
+                    "SELECT product_id, quantity
+                     FROM order_items
+                     WHERE order_id = ?"
+                );
+
+                $cancelItemsStmt->execute([$orderId]);
+                $cancelItems = $cancelItemsStmt->fetchAll();
+
+                // Return the ordered quantities to their respective stock.
+                $restockStmt = $pdo->prepare(
+                    "UPDATE products
+                     SET stock = stock + ?
+                     WHERE id = ?"
+                );
+
+                foreach ($cancelItems as $item) {
+                    // product_id may be NULL if the product was deleted.
+                    if ($item['product_id'] !== null) {
+                        $restockStmt->execute([
+                            (int) $item['quantity'],
+                            (int) $item['product_id']
+                        ]);
+                    }
+                }
+
+                // Update the order status after restoring the stock.
+                $updateOrderStmt = $pdo->prepare(
+                    "UPDATE orders
+                     SET status = 'Cancelled'
+                     WHERE id = ?
+                       AND user_id = ?
+                       AND LOWER(status) = 'pending'"
+                );
+
+                $updateOrderStmt->execute([$orderId, $userId]);
+
+                if ($updateOrderStmt->rowCount() !== 1) {
+                    throw new RuntimeException('Unable to cancel this order.');
+                }
+            }
+
+            $pdo->commit();
+
+        } catch (Throwable $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+
+            error_log('Order cancellation error: ' . $e->getMessage());
+        }
     }
 
     // Prevent the form from being submitted again on refresh.
@@ -53,20 +115,21 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['cancel_order_id'])) {
 
 // Retrieve orders belonging to this buyer only.
 $stmt = $pdo->prepare(
-    'SELECT id, total_amount, status, payment_method, created_at
+    "SELECT id, total_amount, status, payment_method, created_at
      FROM orders
      WHERE user_id = ?
-     ORDER BY created_at DESC'
+     ORDER BY created_at DESC"
 );
+
 $stmt->execute([$userId]);
 $orders = $stmt->fetchAll();
 
 // Retrieve the items for each order.
 $itemStmt = $pdo->prepare(
-    'SELECT product_name, quantity, price, subtotal
+    "SELECT product_name, quantity, price, subtotal
      FROM order_items
      WHERE order_id = ?
-     ORDER BY id ASC'
+     ORDER BY id ASC"
 );
 
 function ordersEscape($value)
@@ -74,28 +137,28 @@ function ordersEscape($value)
     return htmlspecialchars((string) $value, ENT_QUOTES, 'UTF-8');
 }
 ?>
+
 <!DOCTYPE html>
 <html lang="en">
 
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+
     <title>My Orders | Megatronix</title>
 
     <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined" rel="stylesheet">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+
     <link
         href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700&family=Roboto:wght@400;500;700&display=swap"
         rel="stylesheet">
 
     <link rel="stylesheet" href="styles.css">
-
-
 </head>
 
 <body>
-
 
     <header>
         <nav>
@@ -131,125 +194,155 @@ function ordersEscape($value)
                 </li>
 
                 <?php if ($isLoggedIn): ?>
-                <li class="profile-dropdown">
-                    <a class="<?= $currentPage === 'profile.php' ? 'active' : '' ?>" href="profile.php">
-                        <span class="material-symbols-outlined">person</span>
-                        <span><?= htmlspecialchars($userName, ENT_QUOTES, 'UTF-8') ?></span>
-                    </a>
+                    <li class="profile-dropdown">
+                        <a class="<?= $currentPage === 'profile.php' ? 'active' : '' ?>" href="profile.php">
+                            <span class="material-symbols-outlined">person</span>
+                            <span><?= ordersEscape($userName) ?></span>
+                        </a>
 
-                    <ul class="profile-dropdown-menu">
-                        <li><a href="profile.php">Profile</a></li>
-                        <li><a href="cart.php">My Cart</a></li>
-                        <li><a href="my-orders.php">My Orders</a></li>
-                        <li><a href="logout.php">Log Out</a></li>
-                    </ul>
-                </li>
+                        <ul class="profile-dropdown-menu">
+                            <li><a href="profile.php">Profile</a></li>
+                            <li><a href="cart.php">My Cart</a></li>
+                            <li><a href="my-orders.php">My Orders</a></li>
+                            <li><a href="logout.php">Log Out</a></li>
+                        </ul>
+                    </li>
                 <?php endif; ?>
             </ul>
         </nav>
     </header>
 
-
     <main class="orders-page">
         <div class="orders-container">
 
             <h1>My Orders</h1>
+
             <p class="orders-subtitle">
                 View your purchases and track their current status.
             </p>
 
             <?php if (empty($orders)): ?>
 
-            <section class="orders-empty">
-                <h2>No orders yet</h2>
-                <p>Your completed checkout orders will appear here.</p>
-                <a href="products.php" class="orders-button">
-                    Browse Products
-                </a>
-            </section>
+                <section class="orders-empty">
+                    <h2>No orders yet</h2>
+
+                    <p>Your completed checkout orders will appear here.</p>
+
+                    <a href="products.php" class="orders-button">
+                        Browse Products
+                    </a>
+                </section>
 
             <?php else: ?>
 
-            <?php foreach ($orders as $order): ?>
+                <?php foreach ($orders as $order): ?>
 
-            <section class="order-card">
+                    <section class="order-card">
 
-                <div class="order-card-header">
-                    <div>
-                        <h2>Order #<?= (int) $order['id'] ?></h2>
-                        <p>
-                            Placed on
-                            <?= ordersEscape(date(
+                        <div class="order-card-header">
+                            <div>
+                                <h2>Order #<?= (int) $order['id'] ?></h2>
+
+                                <p>
+                                    Placed on
+                                    <?= ordersEscape(date(
                                         'M d, Y \a\t h:i A',
                                         strtotime($order['created_at'])
                                     )) ?>
-                        </p>
-                    </div>
+                                </p>
+                            </div>
 
-                    <span class="order-status order-status-<?= strtolower(
-                                                                        ordersEscape($order['status'])
-                                                                    ) ?>">
-                        <?= ordersEscape($order['status']) ?>
-                    </span>
-                </div>
+                            <?php
+                            $statusClass = preg_replace(
+                                '/[^a-z0-9-]+/',
+                                '-',
+                                strtolower((string) $order['status'])
+                            );
+                            ?>
 
-                <div class="order-items">
-                    <?php
+                            <span class="order-status order-status-<?= ordersEscape($statusClass) ?>">
+                                <?= ordersEscape($order['status']) ?>
+                            </span>
+                        </div>
+
+                        <div class="order-items">
+
+                            <?php
                             $itemStmt->execute([(int) $order['id']]);
                             $items = $itemStmt->fetchAll();
                             ?>
 
-                    <?php foreach ($items as $item): ?>
-                    <div class="order-item">
-                        <div>
-                            <strong>
-                                <?= ordersEscape($item['product_name']) ?>
-                            </strong>
-                            <p>
-                                Quantity: <?= (int) $item['quantity'] ?>
-                                × ₱<?= number_format((float) $item['price'], 2) ?>
-                            </p>
+                            <?php foreach ($items as $item): ?>
+
+                                <div class="order-item">
+                                    <div>
+                                        <strong>
+                                            <?= ordersEscape($item['product_name']) ?>
+                                        </strong>
+
+                                        <p>
+                                            Quantity: <?= (int) $item['quantity'] ?>
+                                            × ₱<?= number_format((float) $item['price'], 2) ?>
+                                        </p>
+                                    </div>
+
+                                    <span>
+                                        ₱<?= number_format((float) $item['subtotal'], 2) ?>
+                                    </span>
+                                </div>
+
+                            <?php endforeach; ?>
+
                         </div>
 
-                        <span>
-                            ₱<?= number_format((float) $item['subtotal'], 2) ?>
-                        </span>
-                    </div>
-                    <?php endforeach; ?>
-                </div>
+                        <div class="order-card-footer">
 
-                <div class="order-card-footer">
-                    <span>
-                        <?= ordersEscape($order['payment_method']) ?>
-                    </span>
+                            <span>
+                                <?= ordersEscape($order['payment_method']) ?>
+                            </span>
 
-                    <div class="order-total">
-                        Total:
-                        <strong>
-                            ₱<?= number_format((float) $order['total_amount'], 2) ?>
-                        </strong>
-                    </div>
-                </div>
+                            <div class="order-total">
+                                Total:
 
-                <?php if (strtolower($order['status']) === 'pending'): ?>
-                <div class="order-cancel-section">
-                    <form action="my-orders.php" method="POST"
-                        onsubmit="return confirm('Are you sure you want to cancel Order #<?= (int) $order['id'] ?>? This action cannot be undone.');">
+                                <strong>
+                                    ₱<?= number_format((float) $order['total_amount'], 2) ?>
+                                </strong>
+                            </div>
 
-                        <input type="hidden" name="cancel_order_id" value="<?= (int) $order['id'] ?>">
+                        </div>
 
-                        <input type="hidden" name="csrf_token" value="<?= ordersEscape($_SESSION['csrf_token']) ?>">
+                        <?php if (strtolower($order['status']) === 'pending'): ?>
 
-                        <button type="submit" class="cancel-order-button">
-                            Cancel Order
-                        </button>
-                    </form>
-                </div>
-                <?php endif; ?>
+                            <div class="order-cancel-section">
 
-            </section>
+                                <form
+                                    action="my-orders.php"
+                                    method="POST"
+                                    onsubmit="return confirm('Are you sure you want to cancel Order #<?= (int) $order['id'] ?>? This action cannot be undone.');">
 
-            <?php endforeach; ?>
+                                    <input
+                                        type="hidden"
+                                        name="cancel_order_id"
+                                        value="<?= (int) $order['id'] ?>">
+
+                                    <input
+                                        type="hidden"
+                                        name="csrf_token"
+                                        value="<?= ordersEscape($_SESSION['csrf_token']) ?>">
+
+                                    <button type="submit" class="cancel-order-button">
+                                        Cancel Order
+                                    </button>
+
+                                </form>
+
+                            </div>
+
+                        <?php endif; ?>
+
+                    </section>
+
+                <?php endforeach; ?>
 
             <?php endif; ?>
 
@@ -259,13 +352,11 @@ function ordersEscape($value)
     <footer class="site-footer">
         <div class="footer-container">
 
-            <!-- Brand Information -->
             <div class="footer-brand">
                 <h2>Megatronix</h2>
                 <p>Your destination for electronics and gadgets.</p>
             </div>
 
-            <!-- Quick Links -->
             <div class="footer-links">
                 <h3>Quick Links</h3>
                 <a href="index.php">Home</a>
@@ -274,7 +365,6 @@ function ordersEscape($value)
                 <a href="contact.php">Contact Us</a>
             </div>
 
-            <!-- Customer Support -->
             <div class="footer-contact">
                 <h3>Customer Support</h3>
                 <p>Have questions about our products?</p>
@@ -283,7 +373,6 @@ function ordersEscape($value)
 
         </div>
 
-        <!-- Copyright -->
         <div class="footer-bottom">
             <p>&copy; <?= date('Y') ?> Megatronix. All rights reserved.</p>
         </div>

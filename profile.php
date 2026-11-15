@@ -1,11 +1,6 @@
+
 <?php
 session_start();
-
-$isLoggedIn = isset($_SESSION['user_id']);
-$userName = $_SESSION['user_name'] ?? '';
-$currentPage = basename($_SERVER['PHP_SELF']);
-
-$currentPage = basename($_SERVER['PHP_SELF']);
 
 require_once __DIR__ . '/config/database.php';
 
@@ -22,10 +17,11 @@ $errors = [];
 $stmt = $pdo->prepare(
     'SELECT name, email, role, profile_picture
      FROM users
-     WHERE id = :id
+     WHERE id = ?
      LIMIT 1'
 );
-$stmt->execute(['id' => $userId]);
+
+$stmt->execute([$userId]);
 $user = $stmt->fetch();
 
 // If the account no longer exists, end the session.
@@ -37,72 +33,42 @@ if (!$user) {
     exit;
 }
 
+// Sellers have their own profile page.
+if ($user['role'] === 'seller') {
+    header('Location: seller/profile.php');
+    exit;
+}
+
+// Only buyers should use this profile page.
+if ($user['role'] !== 'buyer') {
+    header('Location: login.php');
+    exit;
+}
+
 // Keep session information current.
 $_SESSION['user_name'] = $user['name'];
 $_SESSION['user_email'] = $user['email'];
 $_SESSION['role'] = $user['role'];
 
-
-$userName = htmlspecialchars($user['name'], ENT_QUOTES, 'UTF-8');
-$userEmail = htmlspecialchars($user['email'], ENT_QUOTES, 'UTF-8');
-$userRole = htmlspecialchars(ucfirst($user['role']), ENT_QUOTES, 'UTF-8');
+$isLoggedIn = true;
+$currentPage = basename($_SERVER['PHP_SELF']);
 
 // Create a CSRF token.
 if (empty($_SESSION['profile_token'])) {
     $_SESSION['profile_token'] = bin2hex(random_bytes(32));
 }
 
-// Handle username update.
-if (
-    $_SERVER['REQUEST_METHOD'] === 'POST' &&
-    isset($_POST['update_name'])
-) {
-    $token = $_POST['profile_token'] ?? '';
-
-    if (
-        !is_string($token) ||
-        !isset($_SESSION['profile_token']) ||
-        !hash_equals($_SESSION['profile_token'], $token)
-    ) {
-        $errors[] = 'Invalid form submission. Please refresh the page.';
-    }
-
-    $newName = trim($_POST['new_name'] ?? '');
-    $nameLength = mb_strlen($newName, 'UTF-8');
-
-    if ($nameLength < 3 || $nameLength > 20) {
-        $errors[] = 'Your username must be between 3 and 20 characters.';
-    }
-
-    if (!preg_match('/\A[A-Za-z0-9_]+\z/', $newName)) {
-        $errors[] = 'Your username can only contain letters, numbers, and underscores.';
-    }
-
-    if (empty($errors)) {
-        try {
-            $stmt = $pdo->prepare(
-                'UPDATE users SET name = ? WHERE id = ?'
-            );
-            $stmt->execute([$newName, $userId]);
-
-            $_SESSION['user_name'] = $newName;
-
-            header('Location: profile.php?name_updated=1');
-            exit;
-        } catch (Throwable $e) {
-            error_log($e->getMessage());
-            $errors[] = 'Could not update your username. Please try again.';
-        }
-    }
+function profileEscape($value)
+{
+    return htmlspecialchars((string) $value, ENT_QUOTES, 'UTF-8');
 }
 
-// Handle profile-picture upload only when the picture form is submitted.
-if (
-    $_SERVER['REQUEST_METHOD'] === 'POST' &&
-    isset($_FILES['profile_picture'])
-) {
+// Handle profile form submissions.
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+
     $token = $_POST['profile_token'] ?? '';
 
+    // Validate CSRF token.
     if (
         !is_string($token) ||
         !isset($_SESSION['profile_token']) ||
@@ -111,22 +77,64 @@ if (
         $errors[] = 'Invalid form submission. Please refresh the page.';
     }
 
-    if ($_FILES['profile_picture']['error'] !== UPLOAD_ERR_OK) {
-        $errors[] = 'Please choose an image to upload.';
-    }
+    // Handle username update.
+    elseif (isset($_POST['update_name'])) {
 
-    if (empty($errors)) {
-        $file = $_FILES['profile_picture'];
+        $newName = trim($_POST['new_name'] ?? '');
+        $nameLength = mb_strlen($newName, 'UTF-8');
 
-        // Maximum file size: 2 MB.
-        $maxFileSize = 2 * 1024 * 1024;
-
-        if ($file['size'] > $maxFileSize) {
-            $errors[] = 'The image must not exceed 2 MB.';
+        if ($nameLength < 3 || $nameLength > 20) {
+            $errors[] = 'Your username must be between 3 and 20 characters.';
         }
 
-        if (!is_uploaded_file($file['tmp_name'])) {
-            $errors[] = 'Invalid uploaded file.';
+        if (!preg_match('/\A[A-Za-z0-9_]+\z/', $newName)) {
+            $errors[] = 'Your username can only contain letters, numbers, and underscores.';
+        }
+
+        if (empty($errors)) {
+            try {
+                $stmt = $pdo->prepare(
+                    'UPDATE users
+                     SET name = ?
+                     WHERE id = ?'
+                );
+
+                $stmt->execute([$newName, $userId]);
+
+                $_SESSION['user_name'] = $newName;
+
+                header('Location: profile.php?name_updated=1');
+                exit;
+
+            } catch (Throwable $e) {
+                error_log('Profile username update error: ' . $e->getMessage());
+
+                $errors[] = 'Could not update your username. Please try again.';
+            }
+        }
+    }
+
+    // Handle profile-picture upload.
+    elseif (isset($_FILES['profile_picture'])) {
+
+        $file = $_FILES['profile_picture'];
+
+        if ($file['error'] !== UPLOAD_ERR_OK) {
+            $errors[] = 'Please choose an image to upload.';
+        }
+
+        if (empty($errors)) {
+
+            // Maximum file size: 2 MB.
+            $maxFileSize = 2 * 1024 * 1024;
+
+            if ($file['size'] > $maxFileSize) {
+                $errors[] = 'The image must not exceed 2 MB.';
+            }
+
+            if (!is_uploaded_file($file['tmp_name'])) {
+                $errors[] = 'Invalid uploaded file.';
+            }
         }
 
         // Verify actual image information.
@@ -148,14 +156,18 @@ if (
         ];
 
         if (
-            $imageInfo === false ||
-            !isset($allowedTypes[$mimeType])
+            empty($errors) &&
+            (
+                $imageInfo === false ||
+                !isset($allowedTypes[$mimeType])
+            )
         ) {
             $errors[] = 'Only valid JPEG, PNG, and WebP images are allowed.';
         }
 
         // Maximum dimensions: 1024 × 1024 pixels.
-        if ($imageInfo !== false) {
+        if (empty($errors) && $imageInfo !== false) {
+
             $width = (int) $imageInfo[0];
             $height = (int) $imageInfo[1];
 
@@ -170,14 +182,27 @@ if (
         }
 
         if (empty($errors)) {
+
             $uploadDirectory = __DIR__ . '/uploads/profile-pictures/';
 
+            // Create the directory if it does not exist.
             if (
-                !is_dir($uploadDirectory) ||
+                !is_dir($uploadDirectory) &&
+                !mkdir($uploadDirectory, 0755, true) &&
+                !is_dir($uploadDirectory)
+            ) {
+                $errors[] = 'Could not create the profile-picture folder.';
+            }
+
+            if (
+                empty($errors) &&
                 !is_writable($uploadDirectory)
             ) {
                 $errors[] = 'The profile-picture folder is not writable.';
-            } else {
+            }
+
+            if (empty($errors)) {
+
                 // Generate a unique filename.
                 $filename = bin2hex(random_bytes(16))
                     . '.' . $allowedTypes[$mimeType];
@@ -185,8 +210,11 @@ if (
                 $destination = $uploadDirectory . $filename;
 
                 if (!move_uploaded_file($file['tmp_name'], $destination)) {
+
                     $errors[] = 'Could not save the uploaded image.';
+
                 } else {
+
                     $relativePath = 'uploads/profile-pictures/' . $filename;
 
                     try {
@@ -196,6 +224,7 @@ if (
                              SET profile_picture = ?
                              WHERE id = ?'
                         );
+
                         $stmt->execute([$relativePath, $userId]);
 
                         // Delete the old picture after the database update.
@@ -203,10 +232,13 @@ if (
 
                         if (
                             $oldPicture &&
-                            strpos($oldPicture, 'uploads/profile-pictures/') === 0
+                            strpos($oldPicture, 'uploads/profile-pictures/') === 0 &&
+                            basename($oldPicture) === substr(
+                                $oldPicture,
+                                strlen('uploads/profile-pictures/')
+                            )
                         ) {
-                            $oldFilename = basename($oldPicture);
-                            $oldPath = $uploadDirectory . $oldFilename;
+                            $oldPath = __DIR__ . '/' . $oldPicture;
 
                             if (is_file($oldPath)) {
                                 unlink($oldPath);
@@ -215,8 +247,10 @@ if (
 
                         header('Location: profile.php?picture_updated=1');
                         exit;
+
                     } catch (Throwable $e) {
-                        error_log($e->getMessage());
+
+                        error_log('Profile picture update error: ' . $e->getMessage());
 
                         if (is_file($destination)) {
                             unlink($destination);
@@ -249,13 +283,20 @@ if (
     }
 }
 
+// Success messages.
 $pictureUpdated = isset($_GET['picture_updated'])
     && $_GET['picture_updated'] === '1';
 
 $nameUpdated = isset($_GET['name_updated'])
     && $_GET['name_updated'] === '1';
 
+// Display account information.
+$userName = profileEscape($user['name']);
+$userEmail = profileEscape($user['email']);
+$userRole = profileEscape(ucfirst($user['role']));
+
 ?>
+
 <!DOCTYPE html>
 <html lang="en">
 
@@ -268,13 +309,12 @@ $nameUpdated = isset($_GET['name_updated'])
     <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined" rel="stylesheet">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+
     <link
         href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700&family=Roboto:wght@400;500;700&display=swap"
         rel="stylesheet">
 
     <link rel="stylesheet" href="styles.css">
-
-
 </head>
 
 <body class="profile-page">
@@ -313,19 +353,22 @@ $nameUpdated = isset($_GET['name_updated'])
                 </li>
 
                 <?php if ($isLoggedIn): ?>
-                <li class="profile-dropdown">
-                    <a class="<?= $currentPage === 'profile.php' ? 'active' : '' ?>">
-                        <span class="material-symbols-outlined">person</span>
-                        <span><?= htmlspecialchars($userName, ENT_QUOTES, 'UTF-8') ?></span>
-                    </a>
+                    <li class="profile-dropdown">
+                        <a
+                            class="<?= $currentPage === 'profile.php' ? 'active' : '' ?>"
+                            href="profile.php">
 
-                    <ul class="profile-dropdown-menu">
-                        <li><a href="profile.php">Profile</a></li>
-                        <li><a href="cart.php">My Cart</a></li>
-                        <li><a href="my-orders.php">My Orders</a></li>
-                        <li><a href="logout.php">Log Out</a></li>
-                    </ul>
-                </li>
+                            <span class="material-symbols-outlined">person</span>
+                            <span><?= $userName ?></span>
+                        </a>
+
+                        <ul class="profile-dropdown-menu">
+                            <li><a href="profile.php">Profile</a></li>
+                            <li><a href="cart.php">My Cart</a></li>
+                            <li><a href="my-orders.php">My Orders</a></li>
+                            <li><a href="logout.php">Log Out</a></li>
+                        </ul>
+                    </li>
                 <?php endif; ?>
             </ul>
         </nav>
@@ -335,6 +378,7 @@ $nameUpdated = isset($_GET['name_updated'])
 
         <!-- Account sidebar -->
         <aside class="account-sidebar">
+
             <div class="account-sidebar-header">
                 <h2>My Account</h2>
             </div>
@@ -344,6 +388,7 @@ $nameUpdated = isset($_GET['name_updated'])
                 <a href="my-orders.php">My Orders</a>
                 <a href="logout.php">Log Out</a>
             </nav>
+
         </aside>
 
         <!-- Main account content -->
@@ -354,66 +399,84 @@ $nameUpdated = isset($_GET['name_updated'])
                 <p>Manage your account and view your account information.</p>
             </div>
 
-            <!-- Combined profile settings -->
+            <!-- Profile settings -->
             <section class="account-card profile-picture-card">
 
                 <div class="profile-picture-display">
+
                     <?php if ($profilePictureUrl !== ''): ?>
-                    <img class="profile-avatar" src="<?= htmlspecialchars($profilePictureUrl, ENT_QUOTES, 'UTF-8') ?>"
-                        alt="Your profile picture">
+
+                        <img
+                            class="profile-avatar"
+                            src="<?= profileEscape($profilePictureUrl) ?>"
+                            alt="Your profile picture">
+
                     <?php else: ?>
-                    <div class="profile-avatar profile-avatar-placeholder">
-                        <?= htmlspecialchars(
-                                strtoupper(substr($user['name'], 0, 1)),
-                                ENT_QUOTES,
-                                'UTF-8'
-                            ) ?>
-                    </div>
+
+                        <div class="profile-avatar profile-avatar-placeholder">
+                            <?= profileEscape(strtoupper(substr($user['name'], 0, 1))) ?>
+                        </div>
+
                     <?php endif; ?>
 
                     <div class="profile-picture-info">
                         <h2>This is your profile</h2>
                         <p>This is where you do changes in your profile.</p>
+
                         <p class="profile-picture-restrictions">
                             Upload your picture of 1024 x 1024 pixels.
                         </p>
                     </div>
+
                 </div>
 
                 <?php if ($pictureUpdated): ?>
-                <p class="profile-upload-success">
-                    Profile picture updated successfully.
-                </p>
+                    <p class="profile-upload-success">
+                        Profile picture updated successfully.
+                    </p>
                 <?php endif; ?>
 
                 <?php if ($nameUpdated): ?>
-                <p class="profile-upload-success">
-                    Your username has been updated successfully.
-                </p>
+                    <p class="profile-upload-success">
+                        Your username has been updated successfully.
+                    </p>
                 <?php endif; ?>
 
                 <?php if (!empty($errors)): ?>
-                <div class="profile-upload-errors">
-                    <?php foreach ($errors as $error): ?>
-                    <p><?= htmlspecialchars($error, ENT_QUOTES, 'UTF-8') ?></p>
-                    <?php endforeach; ?>
-                </div>
+                    <div class="profile-upload-errors">
+                        <?php foreach ($errors as $error): ?>
+                            <p><?= profileEscape($error) ?></p>
+                        <?php endforeach; ?>
+                    </div>
                 <?php endif; ?>
 
                 <!-- Change profile picture -->
-                <form action="profile.php" method="POST" enctype="multipart/form-data" class="profile-picture-form">
+                <form
+                    action="profile.php"
+                    method="POST"
+                    enctype="multipart/form-data"
+                    class="profile-picture-form">
 
-                    <input type="hidden" name="profile_token"
-                        value="<?= htmlspecialchars($_SESSION['profile_token'], ENT_QUOTES, 'UTF-8') ?>">
+                    <input
+                        type="hidden"
+                        name="profile_token"
+                        value="<?= profileEscape($_SESSION['profile_token']) ?>">
 
-                    <label for="profile_picture">Change Profile Picture</label>
+                    <label for="profile_picture">
+                        Change Profile Picture
+                    </label>
 
-                    <input type="file" id="profile_picture" name="profile_picture"
-                        accept="image/jpeg,image/png,image/webp" required>
+                    <input
+                        type="file"
+                        id="profile_picture"
+                        name="profile_picture"
+                        accept="image/jpeg,image/png,image/webp"
+                        required>
 
                     <button type="submit" class="button">
                         Upload Profile Picture
                     </button>
+
                 </form>
 
                 <div class="profile-settings-divider"></div>
@@ -424,32 +487,52 @@ $nameUpdated = isset($_GET['name_updated'])
                     <p>Update the username displayed on your account.</p>
                 </div>
 
-                <form action="profile.php" method="POST" class="profile-name-form">
+                <form
+                    action="profile.php"
+                    method="POST"
+                    class="profile-name-form">
 
-                    <input type="hidden" name="profile_token"
-                        value="<?= htmlspecialchars($_SESSION['profile_token'], ENT_QUOTES, 'UTF-8') ?>">
+                    <input
+                        type="hidden"
+                        name="profile_token"
+                        value="<?= profileEscape($_SESSION['profile_token']) ?>">
 
                     <label for="new_name">Username</label>
 
-                    <input type="text" id="new_name" name="new_name" minlength="3" maxlength="20"
-                        pattern="[A-Za-z0-9_]+" value="<?= htmlspecialchars($user['name'], ENT_QUOTES, 'UTF-8') ?>"
+                    <input
+                        type="text"
+                        id="new_name"
+                        name="new_name"
+                        minlength="3"
+                        maxlength="20"
+                        pattern="[A-Za-z0-9_]+"
+                        value="<?= profileEscape($user['name']) ?>"
                         required>
 
-                    <button type="submit" name="update_name" value="1" class="button">
+                    <button
+                        type="submit"
+                        name="update_name"
+                        value="1"
+                        class="button">
+
                         Save Username
+
                     </button>
+
                 </form>
 
             </section>
 
             <!-- Account information -->
             <section class="account-card">
+
                 <div class="account-card-heading">
                     <h2>Account Information</h2>
                     <p>Your registered account details.</p>
                 </div>
 
                 <div class="profile-details">
+
                     <div class="profile-detail-row">
                         <span class="profile-detail-label">Username</span>
                         <span class="profile-detail-value"><?= $userName ?></span>
@@ -462,26 +545,29 @@ $nameUpdated = isset($_GET['name_updated'])
 
                     <div class="profile-detail-row">
                         <span class="profile-detail-label">Account Type</span>
+
                         <span class="profile-detail-value">
                             <span class="account-type"><?= $userRole ?></span>
                         </span>
                     </div>
+
                 </div>
+
             </section>
 
         </section>
+
     </main>
 
     <footer class="site-footer">
+
         <div class="footer-container">
 
-            <!-- Brand Information -->
             <div class="footer-brand">
                 <h2>Megatronix</h2>
                 <p>Your destination for electronics and gadgets.</p>
             </div>
 
-            <!-- Quick Links -->
             <div class="footer-links">
                 <h3>Quick Links</h3>
                 <a href="index.php">Home</a>
@@ -490,7 +576,6 @@ $nameUpdated = isset($_GET['name_updated'])
                 <a href="contact.php">Contact Us</a>
             </div>
 
-            <!-- Customer Support -->
             <div class="footer-contact">
                 <h3>Customer Support</h3>
                 <p>Have questions about our products?</p>
@@ -499,19 +584,20 @@ $nameUpdated = isset($_GET['name_updated'])
 
         </div>
 
-        <!-- Copyright -->
         <div class="footer-bottom">
             <p>&copy; <?= date('Y') ?> Megatronix. All rights reserved.</p>
         </div>
+
     </footer>
 
     <script>
-    const usernameInput = document.getElementById('new_name');
+        const usernameInput = document.getElementById('new_name');
 
-    usernameInput.addEventListener('input', function() {
-        this.value = this.value.replace(/[^A-Za-z0-9_]/g, '');
-    });
+        usernameInput.addEventListener('input', function() {
+            this.value = this.value.replace(/[^A-Za-z0-9_]/g, '');
+        });
     </script>
+
 </body>
 
 </html>

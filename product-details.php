@@ -16,10 +16,21 @@ if (!$productId || $productId < 1) {
     exit;
 }
 
+// Retrieve only products uploaded by sellers.
 $stmt = $pdo->prepare(
-    'SELECT id, name, description, price, image, stock
+    'SELECT
+        products.id,
+        products.name,
+        products.description,
+        products.price,
+        products.image,
+        products.stock,
+        users.name AS seller_name,
+        users.profile_picture AS seller_profile_picture
      FROM products
-     WHERE id = :id
+     INNER JOIN users ON products.seller_id = users.id
+     WHERE products.id = :id
+       AND products.seller_id IS NOT NULL
      LIMIT 1'
 );
 
@@ -43,18 +54,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_comment'])) {
 
     if (!$isLoggedIn || $userRole !== 'buyer') {
         $commentError = 'Only logged-in buyers can post comments.';
+
     } elseif (
         !isset($_POST['csrf_token']) ||
         !hash_equals($_SESSION['comment_csrf_token'], $_POST['csrf_token'])
     ) {
         $commentError = 'Invalid request. Please refresh the page and try again.';
+
     } else {
         $comment = trim($_POST['comment'] ?? '');
 
         if ($comment === '') {
             $commentError = 'Please enter a comment.';
+
         } elseif (mb_strlen($comment, 'UTF-8') > 1000) {
             $commentError = 'Your comment cannot exceed 1000 characters.';
+
         } else {
             $insertComment = $pdo->prepare(
                 'INSERT INTO product_comments (product_id, user_id, comment)
@@ -90,6 +105,13 @@ $commentsStmt = $pdo->prepare(
 
 $commentsStmt->execute(['product_id' => $productId]);
 $comments = $commentsStmt->fetchAll();
+
+// Prepare the product image path.
+$productImage = '';
+
+if (!empty($product['image'])) {
+    $productImage = $product['image'];
+}
 ?>
 
 <!DOCTYPE html>
@@ -107,13 +129,12 @@ $comments = $commentsStmt->fetchAll();
     <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined" rel="stylesheet">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+
     <link
         href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700&family=Roboto:wght@400;500;700&display=swap"
         rel="stylesheet">
 
     <link rel="stylesheet" href="styles.css">
-
-
 </head>
 
 <body class="product-details-page">
@@ -124,6 +145,50 @@ $comments = $commentsStmt->fetchAll();
             <h2><a href="index.php">Megatronix</a></h2>
 
             <ul>
+                <?php if ($userRole === 'seller'): ?>
+
+                <li>
+                    <a href="seller/index.php">
+                        <span class="material-symbols-outlined">dashboard</span>
+                        <span>Dashboard</span>
+                    </a>
+                </li>
+
+                <li>
+                    <a href="seller/products.php">
+                        <span class="material-symbols-outlined">inventory_2</span>
+                        <span>My Products</span>
+                    </a>
+                </li>
+
+                <li>
+                    <a href="seller/orders.php">
+                        <span class="material-symbols-outlined">receipt_long</span>
+                        <span>Orders</span>
+                    </a>
+                </li>
+
+                <li>
+                    <a href="products.php">
+                        <span class="material-symbols-outlined">storefront</span>
+                        <span>Visit Shop</span>
+                    </a>
+                </li>
+
+                <li class="profile-dropdown">
+                    <a href="seller/profile.php">
+                        <span class="material-symbols-outlined">person</span>
+                        <span><?= htmlspecialchars($userName, ENT_QUOTES, 'UTF-8') ?></span>
+                    </a>
+
+                    <ul class="profile-dropdown-menu">
+                        <li><a href="seller/profile.php">Profile</a></li>
+                        <li><a href="logout.php">Log Out</a></li>
+                    </ul>
+                </li>
+
+                <?php else: ?>
+
                 <li>
                     <a href="index.php" class="<?= $currentPage === 'index.php' ? 'active' : '' ?>">
                         <span class="material-symbols-outlined">home</span>
@@ -153,6 +218,7 @@ $comments = $commentsStmt->fetchAll();
                 </li>
 
                 <?php if ($isLoggedIn): ?>
+
                 <li class="profile-dropdown">
                     <a class="<?= $currentPage === 'profile.php' ? 'active' : '' ?>" href="profile.php">
                         <span class="material-symbols-outlined">person</span>
@@ -166,6 +232,9 @@ $comments = $commentsStmt->fetchAll();
                         <li><a href="logout.php">Log Out</a></li>
                     </ul>
                 </li>
+
+                <?php endif; ?>
+
                 <?php endif; ?>
             </ul>
         </nav>
@@ -181,14 +250,20 @@ $comments = $commentsStmt->fetchAll();
         <section class="product-details-card">
 
             <div class="product-details-image">
-                <?php if (!empty($product['image'])): ?>
-                <img src="<?= htmlspecialchars($product['image'], ENT_QUOTES, 'UTF-8') ?>"
+
+                <?php if ($productImage !== ''): ?>
+
+                <img src="<?= htmlspecialchars($productImage, ENT_QUOTES, 'UTF-8') ?>"
                     alt="<?= htmlspecialchars($product['name'], ENT_QUOTES, 'UTF-8') ?>">
+
                 <?php else: ?>
+
                 <div class="product-image-placeholder">
                     No image available
                 </div>
+
                 <?php endif; ?>
+
             </div>
 
             <div class="product-details-information">
@@ -205,14 +280,50 @@ $comments = $commentsStmt->fetchAll();
                     <?= nl2br(htmlspecialchars($product['description'], ENT_QUOTES, 'UTF-8')) ?>
                 </p>
 
+                <!-- Seller Information -->
+                <div class="product-seller-info">
+
+                    <div class="product-seller-picture">
+
+                        <?php if (!empty($product['seller_profile_picture'])): ?>
+
+                        <img src="<?= htmlspecialchars($product['seller_profile_picture'], ENT_QUOTES, 'UTF-8') ?>"
+                            alt="<?= htmlspecialchars($product['seller_name'], ENT_QUOTES, 'UTF-8') ?>">
+
+                        <?php else: ?>
+
+                        <span class="material-symbols-outlined">
+                            account_circle
+                        </span>
+
+                        <?php endif; ?>
+
+                    </div>
+
+                    <div class="product-seller-details">
+
+                        <span>Sold by</span>
+
+                        <h3>
+                            <?= htmlspecialchars($product['seller_name'], ENT_QUOTES, 'UTF-8') ?>
+                        </h3>
+
+                    </div>
+
+                </div>
+
                 <?php if ((int) $product['stock'] > 0): ?>
+
                 <p class="product-stock available">
                     In stock (<?= (int) $product['stock'] ?> available)
                 </p>
+
                 <?php else: ?>
+
                 <p class="product-stock unavailable">
                     Out of stock
                 </p>
+
                 <?php endif; ?>
 
                 <?php if ((int) $product['stock'] > 0): ?>
@@ -241,11 +352,13 @@ $comments = $commentsStmt->fetchAll();
                 </form>
 
                 <form action="checkout.php" method="GET">
+
                     <input type="hidden" name="product_id" value="<?= (int) $product['id'] ?>">
 
                     <button type="submit" class="button product-buy-button">
                         Buy Now
                     </button>
+
                 </form>
 
                 <?php else: ?>
@@ -263,6 +376,7 @@ $comments = $commentsStmt->fetchAll();
                 <?php endif; ?>
 
             </div>
+
         </section>
 
         <!-- Product Comments -->
@@ -276,9 +390,11 @@ $comments = $commentsStmt->fetchAll();
             </p>
 
             <?php if ($commentError !== ''): ?>
+
             <p class="comment-error">
                 <?= htmlspecialchars($commentError, ENT_QUOTES, 'UTF-8') ?>
             </p>
+
             <?php endif; ?>
 
             <!-- Comment Form -->
@@ -289,7 +405,7 @@ $comments = $commentsStmt->fetchAll();
 
                 <label for="comment">Write a comment</label>
 
-                <textarea textarea style="resize: none;" id="comment" name="comment" rows="4" maxlength="1000"
+                <textarea id="comment" name="comment" rows="4" maxlength="1000" style="resize: none;"
                     placeholder="Share your thoughts about this product..." required></textarea>
 
                 <input type="hidden" name="csrf_token"
@@ -325,6 +441,7 @@ $comments = $commentsStmt->fetchAll();
                 <article class="product-comment">
 
                     <div class="product-comment-header">
+
                         <h3>
                             <?= htmlspecialchars($comment['name'], ENT_QUOTES, 'UTF-8') ?>
                         </h3>
@@ -332,6 +449,7 @@ $comments = $commentsStmt->fetchAll();
                         <span>
                             <?= date('M d, Y h:i A', strtotime($comment['created_at'])) ?>
                         </span>
+
                     </div>
 
                     <p>
@@ -358,6 +476,7 @@ $comments = $commentsStmt->fetchAll();
 
     <!-- Footer -->
     <footer class="site-footer">
+
         <div class="footer-container">
 
             <div class="footer-brand">
@@ -384,6 +503,7 @@ $comments = $commentsStmt->fetchAll();
         <div class="footer-bottom">
             <p>&copy; <?= date('Y') ?> Megatronix. All rights reserved.</p>
         </div>
+
     </footer>
 
 </body>
